@@ -9,9 +9,14 @@ import com.l2dchat.core.llm.LlmStreamEvent
 import com.l2dchat.core.llm.LlmToolCall
 import com.l2dchat.core.llm.LlmToolDefinition
 import com.l2dchat.core.llm.LlmToolExecutor
+import com.l2dchat.core.llm.OpenAiCompatibleClient
 import com.l2dchat.core.trigger.Trigger
 import com.l2dchat.core.trigger.TriggerPriority
 import com.l2dchat.core.trigger.TriggerType
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.toList
@@ -55,6 +60,48 @@ class LlmReplierTaskGeneratorTest {
         assertEquals("fake", client.lastConfig?.model)
         assertTrue(client.lastMessages.first().textContent().contains("system"))
         assertTrue(client.lastMessages.last().textContent().contains("answer"))
+    }
+
+    @Test
+    fun `generator completes when provider sends DONE and keeps the stream open`() {
+        val closeStream = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/chat/completions") { exchange ->
+            exchange.requestBody.close()
+            exchange.responseHeaders.set("Content-Type", "text/event-stream")
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.bufferedWriter().use { stream ->
+                stream.appendLine("""data: {"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]}""")
+                stream.appendLine()
+                stream.appendLine("data: [DONE]")
+                stream.appendLine()
+                stream.flush()
+                closeStream.await(15, TimeUnit.SECONDS)
+            }
+        }
+        server.start()
+
+        try {
+            val client = OpenAiCompatibleClient("http://127.0.0.1:${server.address.port}/v1", maxRetries = 0)
+            val generator =
+                    LlmReplierTaskGenerator(
+                            llmClient = client,
+                            config = LlmGenerationConfig(model = "fake", timeoutMillis = 3_000)
+                    )
+
+            val updates = runBlocking { generator.generate(request("answer")).toList() }
+
+            assertEquals(
+                    listOf(
+                            ReplierTaskUpdate.TextDelta("hello"),
+                            ReplierTaskUpdate.Completed("hello")
+                    ),
+                    updates
+            )
+        } finally {
+            closeStream.countDown()
+            server.stop(0)
+        }
     }
 
     @Test

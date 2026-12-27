@@ -348,15 +348,10 @@ class OpenAiCompatibleClient(
                                                         )
                                             }
                                     if (line == null) break
-                                    val payload =
-                                            line.removePrefix("data:")
-                                                    .trim()
-                                                    .takeIf {
-                                                        line.startsWith("data:") &&
-                                                                it.isNotBlank() &&
-                                                                it != "[DONE]"
-                                                    }
-                                                    ?: continue
+                                    if (!line.startsWith("data:")) continue
+                                    val payload = line.removePrefix("data:").trim()
+                                    if (payload == "[DONE]") break
+                                    if (payload.isBlank()) continue
                                     parseStreamChunk(payload, accumulator).forEach { event ->
                                         emittedAny = true
                                         emit(event)
